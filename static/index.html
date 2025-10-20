@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+
+        <meta name="theme-color" content="#000000" />
+        <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta
+            name="apple-mobile-web-app-status-bar-style"
+            content="black-translucent"
+        />
+        <meta name="apple-mobile-web-app-title" content="Home Display" />
+
+        <meta
+            name="viewport"
+            content="width=device-width, initial-scale=1, viewport-fit=cover"
+        />
+        <link
+            rel="shortcut icon"
+            href="data:image/x-icon;,"
+            type="image/x-icon"
+        />
+
+        <script src="external/suncalc.js" type="text/javascript"></script>
+        <script src="js/utils.js" type="module"></script>
+
+        <link rel="stylesheet" href="external/normalize.css" />
+        <link rel="stylesheet" href="css/display.css" />
+
+        <title>Home Display</title>
+    </head>
+
+    <body onload="">
+        <div id="ping" class="ping"></div>
+
+        <div id="pingMenu" class="ping-menu">
+            <div id="pingMenuClose" class="ping-menu-close"></div>
+            <div id="cameraControls" class="camera-controls">
+                <!-- Camera buttons will be dynamically added here -->
+            </div>
+        </div>
+
+        <div id="newsTicker" class="news-ticker">
+            <div id="newsContainer" class="news-container"></div>
+        </div>
+        <!-- /newsTicker -->
+
+        <div id="log" class="center">
+            <h1 id="logText">Log Message</h1>
+        </div>
+        <!-- /log -->
+
+        <div id="alert" class="center">
+            <h1 id="alertText">Alert!!!</h1>
+        </div>
+        <!-- /alert -->
+
+        <div id="show">
+            <img id="showImg" />
+        </div>
+        <!-- /show -->
+
+        <div id="multi">
+            <ul>
+                <li>
+                    <img id="multiImg0" />
+                </li>
+                <li>
+                    <img id="multiImg1" />
+                </li>
+                <li>
+                    <img id="multiImg2" />
+                </li>
+                <li>
+                    <img id="multiImg3" />
+                </li>
+            </ul>
+        </div>
+        <!-- /multi -->
+
+        <div id="single">
+            <img id="singleImg" />
+        </div>
+        <!-- /single -->
+
+        <script src="js/display.js" type="module"></script>
+    </body>
+</html>
