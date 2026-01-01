@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+"""
+Send a log message to the home display.
+
+Usage: python -m home_display.cli.send_log <text> <color>
+"""
 
 import requests
 

@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+"""
+Send an alert message to the home display.
+
+Usage: python -m home_display.cli.alert <text> <color>
+"""
 
 import requests
 

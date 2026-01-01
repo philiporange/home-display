@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+"""
+Show a specific camera stream on the home display.
+
+Usage: python -m home_display.cli.show <stream_id>
+"""
 
 import requests
 

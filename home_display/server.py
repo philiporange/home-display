@@ -8,7 +8,7 @@ to send alerts, logs, and show notifications to the display. It also serves news
 and manages camera stream switching between single and multi-camera views.
 
 The server stores messages in memory with channel-based routing and automatic pruning.
-Static files (HTML, CSS, JS) are served from the static/ directory.
+Static files (HTML, CSS, JS) are served from the package's static/ directory.
 """
 
 import logging
@@ -23,7 +23,7 @@ from flask import Flask, request, Response, jsonify
 import requests
 
 
-DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DIR = os.path.dirname(os.path.abspath(__file__))
 
 MIME_MAP = {
     'js': 'text/javascript',

@@ -70,12 +70,12 @@ The package includes several CLI tools for interacting with the display:
 home_display/
 ├── home_display/          # Python package
 │   ├── server.py          # Flask server
-│   └── cli/               # CLI tools
-├── static/                # Frontend files
-│   ├── index.html
-│   ├── css/               # Stylesheets
-│   ├── js/                # JavaScript modules
-│   └── external/          # Third-party libraries
+│   ├── cli/               # CLI tools
+│   └── static/            # Frontend files
+│       ├── index.html
+│       ├── css/           # Stylesheets
+│       ├── js/            # JavaScript modules
+│       └── external/      # Third-party libraries
 ├── requirements.txt
 └── Makefile
 ```

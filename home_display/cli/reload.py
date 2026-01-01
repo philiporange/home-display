@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+"""
+Trigger a reload of the home display.
+
+Usage: python -m home_display.cli.reload
+"""
 
 import requests
 
