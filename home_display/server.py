@@ -1,26 +1,29 @@
 #!/usr/bin/env python3
 """
-Home Display Server - Flask-based web server for home camera display system.
+Home Display Server - Flask-based web server for the home camera display.
 
-This server provides a web interface for displaying multiple camera feeds on a home display.
-It implements Server-Sent Events (SSE) for real-time communication, allowing external scripts
-to send alerts, logs, and show notifications to the display. It also serves news headlines
-and manages camera stream switching between single and multi-camera views.
+This server hosts the display frontend, serves static assets, exposes Server-Sent
+Events for alerts and operator controls, and returns the news ticker payload.
+Camera frames are fetched directly from the MJPEG proxy by the browser using
+snapshot polling, avoiding long-lived proxy connections.
 
-The server stores messages in memory with channel-based routing and automatic pruning.
-Static files (HTML, CSS, JS) are served from the package's static/ directory.
+Two camera status endpoints are proxied: /camera-status for the main MJPEG proxy
+(home.lan:20100) and /dahners-status for the Dahners cameras (10.0.0.80:8080).
+
+Messages are stored in memory with channel-based routing and automatic pruning.
+Static files are served from the package's static/ directory.
 """
 
 import logging
-import threading
 import time
-import urllib.request
 import json
 import random
 import os
 
+import urllib.request
+import urllib.error
+
 from flask import Flask, request, Response, jsonify
-import requests
 
 
 DIR = os.path.dirname(os.path.abspath(__file__))
@@ -41,6 +44,13 @@ channel_last_changed = {}
 channel_last_changed['_any'] = 0
 
 app = Flask(__name__)
+
+
+@app.after_request
+def add_cors_headers(response):
+    response.headers['Access-Control-Allow-Origin'] = '*'
+    return response
+
 
 
 def list_messages(channel=None, max_age=60000000, since=None):
@@ -163,9 +173,10 @@ def index():
 def root_file(path):
     ext = path.split('.')[-1]
     mime = MIME_MAP.get(ext, 'text/plain')
+    binary = mime.startswith('image/')
 
     path = os.path.join(DIR, 'static', path)
-    with open(path, 'r') as fp:
+    with open(path, 'rb' if binary else 'r') as fp:
         content = fp.read()
 
     return Response(content, mimetype=mime)
@@ -192,6 +203,33 @@ def news():
 
     return jsonify(ticker_stories)
 
+
+CAMERA_STATUS_URL = "http://home.lan:20100/status"
+DAHNERS_STATUS_URL = "http://10.0.0.80:8080/status"
+
+
+@app.route('/camera-status')
+def camera_status():
+    try:
+        req = urllib.request.Request(CAMERA_STATUS_URL, method='GET')
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = resp.read()
+        return Response(data, mimetype='application/json')
+    except (urllib.error.URLError, OSError):
+        return jsonify({}), 502
+
+
+@app.route('/dahners-status')
+def dahners_status():
+    try:
+        req = urllib.request.Request(DAHNERS_STATUS_URL, method='GET')
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = resp.read()
+        return Response(data, mimetype='application/json')
+    except (urllib.error.URLError, OSError):
+        return jsonify({}), 502
+
+
 @app.route('/events', methods=['GET'])
 def route_events():
     return events()
@@ -213,4 +251,3 @@ if __name__ == "__main__":
         port = 20201
 
     app.run(host='0.0.0.0', port=port, debug=debug, threaded=True)
-

@@ -1,94 +1,49 @@
 # Home Display
 
-A web-based home camera display system that shows multiple camera feeds with real-time alerts and notifications.
+A web-based home camera display system that shows multiple MJPEG camera feeds with real-time alerts, camera health tracking, and a news ticker. Designed to run on a local network, served via nginx reverse proxy.
 
 ## Features
 
-- **Multiple camera views**: Switch between single camera and multi-camera (grid) display modes
-- **Real-time notifications**: Display alerts and log messages via Server-Sent Events
-- **Camera management**: Interactive menu to enable/disable individual cameras
-- **Time-based activation**: Automatically activates cameras based on daylight/nighttime
-- **News ticker**: Displays scrolling news headlines at the bottom of the screen
-- **Responsive design**: Automatic periodic refresh and mode switching
+- **Single and multi-camera views**: Cycles through cameras individually, or shows a 2x2 grid when 4+ cameras are available. Switches between modes every 5 minutes.
+- **Camera health tracking**: Probes cameras every 60s. After 3 consecutive failures a camera is removed from rotation. Restored automatically when it comes back online.
+- **Animated static placeholder**: Cameras that haven't delivered a frame yet show an animated TV-static overlay with the camera name (e.g. "CAM-4").
+- **Time-based activation**: Uses SunCalc to determine sunrise/sunset and activates day-only, night-only, or always-on cameras automatically.
+- **Manual camera control**: Tap the green status dot to open a menu for enabling/disabling individual cameras. Manual selections persist for 3 hours before reverting to automatic.
+- **Real-time notifications**: Alerts, log messages, camera show events, and motion-based camera selection via Server-Sent Events.
+- **News ticker**: Scrolling headlines at the bottom, read from `/tmp/headlines.json`.
+- **Auto-refresh**: Camera feeds refresh every ~30s. Full page reload every 4 hours.
 
-## Installation
+## Deployment
 
-Install dependencies:
-
-```bash
-make install
-```
-
-Or manually:
+The production display runs on `ssh home`, served at `http://home.lan/display/` via nginx.
 
 ```bash
-pip install -r requirements.txt
+./build.sh              # Full deploy (sync, install deps, restart server)
+./build.sh frontend     # Frontend-only deploy (no restart needed)
+./build.sh serve        # Local test server on port 20201
+./build.sh status       # Check remote server status
 ```
 
-## Usage
-
-Run the server:
-
-```bash
-make run
-```
-
-Or run in debug mode on port 20201:
-
-```bash
-make debug
-```
-
-Or run directly:
-
-```bash
-python3 -m home_display.server
-```
-
-Or use the run script with options:
-
-```bash
-python3 run_server.py              # Run on port 20200
-python3 run_server.py --debug      # Run on port 20201 (debug mode)
-python3 run_server.py --port 8080  # Run on custom port
-```
-
-The display will be available at `http://localhost:20200/`
+See `DEPLOY.md` for details. Rollback instructions are in `DOWNGRADE.md` on the remote host.
 
 ## CLI Tools
 
-The package includes several CLI tools for interacting with the display:
-
-- `python3 -m home_display.cli.alert` - Send alert messages to the display
-- `python3 -m home_display.cli.send_log` - Send log messages to the display
-- `python3 -m home_display.cli.show` - Show a specific camera stream
-- `python3 -m home_display.cli.reload` - Trigger a reload of the display
-
-## Project Structure
-
+```bash
+python3 -m home_display.cli.alert <text> <color>    # Send alert overlay
+python3 -m home_display.cli.send_log <text> <color>  # Send log message
+python3 -m home_display.cli.show <stream_id>         # Show specific camera
+python3 -m home_display.cli.reload                   # Trigger browser reload
 ```
-home_display/
-├── home_display/          # Python package
-│   ├── server.py          # Flask server
-│   ├── cli/               # CLI tools
-│   └── static/            # Frontend files
-│       ├── index.html
-│       ├── css/           # Stylesheets
-│       ├── js/            # JavaScript modules
-│       └── external/      # Third-party libraries
-├── requirements.txt
-└── Makefile
-```
+
+## Motion Events
+
+POST motion notifications to `/events/motion` with either a `stream` URL or `stream_id`. Streams with motion in the last minute are forced onto the normal display without triggering the flashing show overlay. Motion up to 15 minutes old increases that stream's selection weight, and grid updates preserve existing slot positions where possible.
 
 ## Configuration
 
-The server expects camera streams to be available at `http://home.lan:20100/stream/{id}` where `{id}` is the camera number (1-8).
+Camera streams are expected at `http://home.lan:20100/stream/{id}` with snapshot images at `http://home.lan:20100/image/{id}`. Health checks use the snapshot endpoint.
 
-News headlines are read from `/tmp/headlines.json`.
-
-## Camera Configuration
-
-Edit the `all_cameras` array in `static/js/display.js` to configure camera URLs and time-based activation:
+Edit the `all_cameras` array in `home_display/static/js/display.js`:
 
 ```javascript
 const all_cameras = [
@@ -98,7 +53,23 @@ const all_cameras = [
 ];
 ```
 
-Time options:
-- `"day"`: Only active during daylight hours
-- `"night"`: Only active during nighttime
-- `"both"`: Always active
+Time options: `"day"` (daylight only), `"night"` (nighttime only), `"both"` (always active).
+
+## Project Structure
+
+```
+home_display/
+├── build.sh               # Build and deploy script
+├── run_server.py           # Server entry point
+├── home_display/
+│   ├── server.py           # Flask server (SSE, news, static files)
+│   ├── cli/                # CLI tools (alert, log, show, reload)
+│   └── static/
+│       ├── index.html
+│       ├── css/display.css
+│       ├── js/display.js   # Main frontend logic
+│       ├── js/utils.js
+│       └── external/       # SunCalc, normalize.css
+├── requirements.txt
+└── Makefile
+```

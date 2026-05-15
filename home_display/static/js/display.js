@@ -1,14 +1,16 @@
 import { shuffle, randStr } from './utils.js';
 
 const all_cameras = [
-    { id: 1, url: "http://home.lan:20100/stream/1", time: "day" },
-    { id: 2, url: "http://home.lan:20100/stream/2", time: "day" },
-    { id: 3, url: "http://home.lan:20100/stream/3", time: "both" },
-    { id: 4, url: "http://home.lan:20100/stream/4", time: "both" },
-    { id: 5, url: "http://home.lan:20100/stream/5", time: "both" },
-    { id: 6, url: "http://home.lan:20100/stream/6", time: "both" },
-    { id: 7, url: "http://home.lan:20100/stream/7", time: "both" },
-    { id: 8, url: "http://home.lan:20100/stream/8", time: "day" },
+    { id: 1,     url: "http://home.lan:20100/stream/1",   snapshot: "http://home.lan:20100/image/1",  time: "day"  },
+    { id: 3,     url: "http://home.lan:20100/stream/3",   snapshot: "http://home.lan:20100/image/3",  time: "both" },
+    { id: 5,     url: "http://home.lan:20100/stream/5",   snapshot: "http://home.lan:20100/image/5",  time: "both" },
+    { id: 'd0',  url: "http://10.0.0.80:8080/camera-0",  snapshot: "http://10.0.0.80:8080/camera-0.jpg",  time: "both" },
+    { id: 'd1a', url: "http://10.0.0.80:8080/camera-1a", snapshot: "http://10.0.0.80:8080/camera-1a.jpg", time: "both" },
+    { id: 'd1b', url: "http://10.0.0.80:8080/camera-1b", snapshot: "http://10.0.0.80:8080/camera-1b.jpg", time: "both" },
+    { id: 'd2',  url: "http://10.0.0.80:8080/camera-2",  snapshot: "http://10.0.0.80:8080/camera-2.jpg",  time: "both" },
+    { id: 'd3',  url: "http://10.0.0.80:8080/camera-3",  snapshot: "http://10.0.0.80:8080/camera-3.jpg",  time: "both" },
+    { id: 'd4',  url: "http://10.0.0.80:8080/camera-4",  snapshot: "http://10.0.0.80:8080/camera-4.jpg",  time: "both" },
+    { id: 'd5',  url: "http://10.0.0.80:8080/camera-5",  snapshot: "http://10.0.0.80:8080/camera-5.jpg",  time: "both" },
 ];
 let activated_cameras = [];
 let lastManualSelection = null;
@@ -39,24 +41,49 @@ let cameraStates = {};
 let cachedCameraImages = {};
 const CACHE_REFRESH_INTERVAL = 3600000; // 1 hour in milliseconds
 
+// Camera health tracking — removes offline cameras from rotation
+const HEALTH_CHECK_INTERVAL = 60000; // 60s between probes
+const OFFLINE_THRESHOLD = 3; // consecutive failures before removal
+let cameraHealth = {}; // { [url]: { failCount, offline } }
+
+// Motion events from vision_server are display-selection signals. Events from
+// the last minute are mandatory; older events bias weighted camera selection.
+const MOTION_REQUIRED_WINDOW = 60000;
+const MOTION_WEIGHTED_WINDOW = 15 * 60 * 1000;
+const MOTION_EXPIRY_INTERVAL = 5000;
+let motionActivity = {}; // { [url]: lastMotionAt }
+
+const DETECTION_ONLY_CAMERA_HOST = '10.0.150.0';
+const PORCH_ALERT_CAMERA_ID = 'camera-4';
+
 const pingEl = document.getElementById('ping');
 const pingMenuEl = document.getElementById('pingMenu');
 const pingMenuCloseEl = document.getElementById('pingMenuClose');
 const cameraControlsEl = document.getElementById('cameraControls');
 const alertEl = document.getElementById('alert');
 const alertTextEl = document.getElementById('alertText');
+const alertCameraEl = document.getElementById('alertCamera');
+const alertCameraImgEl = document.getElementById('alertCameraImg');
+const alertCameraLabelEl = document.getElementById('alertCameraLabel');
 const logEl = document.getElementById('log');
 const logTextEl = document.getElementById('logText');
 const showEl = document.getElementById('show');
 const showImgEl = document.getElementById('showImg');
 const singleEl = document.getElementById('single');
 const singleImgEl = document.getElementById('singleImg');
+const singleLabelEl = document.getElementById('singleLabel');
 const multiEl = document.getElementById('multi');
 const multiImgEls = [
     document.getElementById("multiImg0"),
     document.getElementById("multiImg1"),
     document.getElementById("multiImg2"),
     document.getElementById("multiImg3")
+];
+const multiLabelEls = [
+    document.getElementById("multiLabel0"),
+    document.getElementById("multiLabel1"),
+    document.getElementById("multiLabel2"),
+    document.getElementById("multiLabel3")
 ];
 const newsContainerEl = document.getElementById('newsContainer');
 
@@ -69,32 +96,148 @@ let intervals = {
     news: null,
     cameraActivation: null,
     cameraImageCache: null,
+    healthCheck: null,
+    streamMonitor: null,
+    motionExpiry: null,
 };
-
-let drawSingleRequestId = 0;
 
 let timeouts = {
     alert: null,
     log: null,
     show: null,
-    periodicRestart: null
+    periodicRestart: null,
+    pinned: null,
 };
 
-function isCameraOnline(url) {
-    return new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () => resolve(true);
-        img.onerror = () => resolve(false);
-        img.src = url + '?rand=' + randStr(8);
-    });
+// Pinned camera mode — long-press locks a single camera for 5 minutes
+const LONG_PRESS_THRESHOLD = 500;
+const PINNED_DURATION = 5 * 60 * 1000;
+let pinnedCamera = null;
+
+// URLs that have successfully loaded at least one frame. Test card is
+// only shown for cameras not in this set (i.e. newly added to rotation).
+let cameraHasLoaded = new Set();
+
+const TEST_CARD_SRC = 'test_card.jpg';
+const SNAPSHOT_POLL_INTERVAL = 1000;
+const POLL_FAIL_THRESHOLD = 10;
+const POLL_TIMEOUT = 8000;
+const PROBE_TIMEOUT = 5000;
+
+function withCacheBuster(url) {
+    const sep = url.includes('?') ? '&' : '?';
+    return `${url}${sep}rand=${randStr(8)}`;
 }
 
-function createErrorMessage(cameraNumber) {
-    const errorDiv = document.createElement('div');
-    errorDiv.className = 'camera-error';
-    errorDiv.textContent = `Camera ${cameraNumber} Offline`;
-    return errorDiv;
+function createStreamState(slot, index, imgEl, labelEl) {
+    return {
+        slot,
+        index,
+        imgEl,
+        labelEl,
+        generation: 0,
+        cameraUrl: null,
+        pollTimeout: null,
+        lastFrameAt: 0,
+        startedAt: 0,
+    };
 }
+
+const singleStreamState = createStreamState('single', null, singleImgEl, singleLabelEl);
+const alertStreamState = createStreamState('alert', null, alertCameraImgEl, alertCameraLabelEl);
+const multiStreamStates = multiImgEls.map((imgEl, index) => (
+    createStreamState('multi', index, imgEl, multiLabelEls[index])
+));
+
+async function fetchCameraStatuses() {
+    try {
+        const response = await fetch('camera-status');
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return await response.json();
+    } catch (error) {
+        console.error('Failed to fetch camera statuses', error);
+        return null;
+    }
+}
+
+async function fetchDahnersStatuses() {
+    try {
+        const response = await fetch('dahners-status');
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        const byId = {};
+        if (data.cameras) {
+            for (const cam of data.cameras) {
+                // Map "camera-0" → "d0", "camera-1a" → "d1a", etc.
+                const id = 'd' + cam.name.replace('camera-', '');
+                byId[id] = { online: cam.connected && cam.status === 'live' };
+            }
+        }
+        return byId;
+    } catch (error) {
+        console.error('Failed to fetch Dahners statuses', error);
+        return null;
+    }
+}
+
+function getCameraHealth(url) {
+    if (!cameraHealth[url]) {
+        cameraHealth[url] = { failCount: 0, offline: false, pollFailCount: 0 };
+    }
+    return cameraHealth[url];
+}
+
+let healthCheckRunning = false;
+async function checkCameraHealth() {
+    if (healthCheckRunning) return;
+    healthCheckRunning = true;
+    let stateChanged = false;
+
+    try {
+        const [statuses, dahnersStatuses] = await Promise.all([
+            fetchCameraStatuses(),
+            fetchDahnersStatuses(),
+        ]);
+
+        for (const cam of all_cameras) {
+            if (!activated_cameras.includes(cam.url)) continue;
+
+            const health = getCameraHealth(cam.url);
+            const isDahners = String(cam.id).startsWith('d');
+            const streamStatus = isDahners
+                ? (dahnersStatuses ? dahnersStatuses[String(cam.id)] : undefined)
+                : (statuses ? statuses[String(cam.id)] : undefined);
+            const online = streamStatus !== undefined
+                ? !!(streamStatus && streamStatus.online)
+                : await probeCameraDirect(cam);
+
+            if (online) {
+                const wasOffline = health.offline;
+                health.failCount = 0;
+                health.offline = false;
+                if (wasOffline) {
+                    console.log(`Camera ${cam.id} back online`);
+                    stateChanged = true;
+                }
+            } else {
+                health.failCount++;
+                if (health.failCount >= OFFLINE_THRESHOLD && !health.offline) {
+                    health.offline = true;
+                    cameraHasLoaded.delete(cam.url);
+                    console.log(`Camera ${cam.id} marked offline after ${health.failCount} failures`);
+                    stateChanged = true;
+                }
+            }
+        }
+
+        if (stateChanged) {
+            refreshCurrentMode(true);
+        }
+    } finally {
+        healthCheckRunning = false;
+    }
+}
+
 
 function checkDaylight() {
     const now = new Date();
@@ -122,138 +265,510 @@ function periodicRestart() {
     timeouts.periodicRestart = setTimeout(() => window.location.reload(), delay);
 }
 
-function drawMulti() {
-    const cams = getActiveCameras();
-    console.log('drawMulti() called - active cameras:', cams);
+function getCameraLabel(cameraUrl) {
+    const camera = all_cameras.find((cam) => cam.url === cameraUrl);
+    if (camera) {
+        return `CAM-${camera.id}`;
+    }
 
-    if (cams.length === 0) {
-        console.log('drawMulti() - no active cameras, clearing display');
-        multiImgEls.forEach(img => {
-            const parent = img.parentNode;
-            const existingError = parent.querySelector('.camera-error');
-            if (existingError) {
-                existingError.remove();
-            }
-            img.removeAttribute('src');
-            img.style.display = 'none';
-        });
+    const cameraId = cameraUrl.split('/').pop();
+    return `CAM-${cameraId}`;
+}
+
+function getCameraByStreamId(streamId) {
+    const id = String(streamId);
+    const direct = all_cameras.find((cam) => String(cam.id) === id);
+    if (direct) return direct;
+
+    if (id.startsWith('camera-')) {
+        const dahnersId = 'd' + id.replace('camera-', '');
+        return all_cameras.find((cam) => String(cam.id) === dahnersId);
+    }
+
+    return null;
+}
+
+function resolveCameraUrlFromStream(stream) {
+    if (stream === undefined || stream === null) return null;
+
+    const value = String(stream);
+    if (/^https?:\/\//.test(value)) {
+        const known = all_cameras.find((cam) => (
+            cam.url === value ||
+            cam.snapshot === value ||
+            `${cam.url}.jpg` === value
+        ));
+        return known ? known.url : value;
+    }
+
+    const known = getCameraByStreamId(value);
+    if (known) return known.url;
+
+    return `http://home.lan:20100/stream/${value}`;
+}
+
+function getNotificationStream(msg = {}) {
+    return msg.stream ?? msg.url ?? msg.stream_id ?? msg.camera_url ?? msg.camera ?? msg.id;
+}
+
+function isDetectionOnlyCameraUrl(cameraUrl) {
+    if (!cameraUrl) return false;
+
+    try {
+        return new URL(cameraUrl).hostname === DETECTION_ONLY_CAMERA_HOST;
+    } catch (error) {
+        return String(cameraUrl).includes(DETECTION_ONLY_CAMERA_HOST);
+    }
+}
+
+function getMotionAge(cameraUrl, now = Date.now()) {
+    const lastMotionAt = motionActivity[cameraUrl];
+    if (!lastMotionAt) return Infinity;
+    return now - lastMotionAt;
+}
+
+function getMotionWeight(cameraUrl, now = Date.now()) {
+    const age = getMotionAge(cameraUrl, now);
+    if (age > MOTION_WEIGHTED_WINDOW) return 0;
+
+    const recency = 1 - (Math.max(0, age) / MOTION_WEIGHTED_WINDOW);
+    return 1 + (recency * 12);
+}
+
+function getMotionCameras(maxAge, now = Date.now()) {
+    return Object.entries(motionActivity)
+        .filter(([url, lastMotionAt]) => (
+            now - lastMotionAt <= maxAge &&
+            !isDetectionOnlyCameraUrl(url) &&
+            !getCameraHealth(url).offline
+        ))
+        .sort((a, b) => b[1] - a[1])
+        .map(([url]) => url);
+}
+
+function getRequiredMotionCameras(now = Date.now()) {
+    return getMotionCameras(MOTION_REQUIRED_WINDOW, now);
+}
+
+function getWeightedMotionCameras(now = Date.now()) {
+    return getMotionCameras(MOTION_WEIGHTED_WINDOW, now);
+}
+
+function getDisplayCameras() {
+    const motionCameras = getWeightedMotionCameras();
+    const activeCameras = getActiveCameras();
+    const seen = new Set(motionCameras);
+
+    return [
+        ...motionCameras,
+        ...activeCameras.filter((url) => !seen.has(url)),
+    ];
+}
+
+function getWeightedCameraCandidates(exclude = new Set(), now = Date.now()) {
+    return getDisplayCameras()
+        .filter((url) => (
+            !exclude.has(url) &&
+            !isDetectionOnlyCameraUrl(url) &&
+            !getCameraHealth(url).offline
+        ))
+        .map((url) => {
+            const baseWeight = activated_cameras.includes(url) ? 1 : 0;
+            const motionWeight = getMotionWeight(url, now);
+            return { url, weight: baseWeight + motionWeight };
+        })
+        .filter((candidate) => candidate.weight > 0);
+}
+
+function chooseWeightedCamera(exclude = new Set()) {
+    const candidates = getWeightedCameraCandidates(exclude);
+    const totalWeight = candidates.reduce((total, candidate) => total + candidate.weight, 0);
+    if (totalWeight <= 0) return null;
+
+    let pick = Math.random() * totalWeight;
+    for (const candidate of candidates) {
+        pick -= candidate.weight;
+        if (pick <= 0) return candidate.url;
+    }
+
+    return candidates[candidates.length - 1].url;
+}
+
+function expireMotionActivity() {
+    const now = Date.now();
+
+    Object.entries(motionActivity).forEach(([url, lastMotionAt]) => {
+        if (now - lastMotionAt > MOTION_WEIGHTED_WINDOW) {
+            delete motionActivity[url];
+        }
+    });
+}
+
+function recordMotionEvent(msg) {
+    const stream = getNotificationStream(msg);
+    const cameraUrl = resolveCameraUrlFromStream(stream);
+    if (!cameraUrl) return;
+    if (isDetectionOnlyCameraUrl(cameraUrl)) return;
+
+    const health = getCameraHealth(cameraUrl);
+    health.failCount = 0;
+    health.pollFailCount = 0;
+    health.offline = false;
+    motionActivity[cameraUrl] = Date.now();
+
+    if (isCameraOnScreen(cameraUrl)) return;
+
+    if (mode === 1 && multiEl.style.display !== 'none') {
+        ensureMultiCameraVisible(cameraUrl);
         return;
     }
 
-    const shuffledCams = shuffle([...cams]);
-    console.log('drawMulti() - shuffled cameras:', shuffledCams);
-    multiImgEls.forEach((img, index) => {
-        const parent = img.parentNode;
-        const existingError = parent.querySelector('.camera-error');
-        if (existingError) {
-            existingError.remove();
-        }
-
-        let fallbackPool = [...shuffledCams];
-        let cameraUrl = fallbackPool[index % fallbackPool.length];
-        const assignCamera = (url) => {
-            const cameraNumber = url.split('/').pop();
-            img.onerror = () => {
-                const errorMsg = createErrorMessage(cameraNumber);
-                parent.appendChild(errorMsg);
-
-                // Try the next available camera if any remain
-                fallbackPool = fallbackPool.filter(candidate => candidate !== url);
-                if (fallbackPool.length > 0) {
-                    assignCamera(fallbackPool[0]);
-                }
-            };
-
-            img.src = `${url}?rand=${randStr(8)}`;
-            img.style.display = 'block';
-        };
-
-        assignCamera(cameraUrl);
-    });
-    console.log('drawMulti() - finished assigning cameras to img elements');
+    setSingleImage(cameraUrl);
 }
 
-function setSingleImage(cameraUrl) {
-    const cameraNumber = cameraUrl.split('/').pop();
+function recordDetectionEvent(msg) {
+    const stream = getNotificationStream(msg);
+    const cameraUrl = resolveCameraUrlFromStream(stream);
+    if (!cameraUrl) return;
 
-    singleImgEl.onerror = () => {
-        const existingError = singleEl.querySelector('.camera-error');
-        if (!existingError) {
-            singleEl.appendChild(createErrorMessage(cameraNumber));
-        }
+    const duration = msg.duration || 30000;
+    show(cameraUrl, duration);
+}
+
+function getFallbackLabelEl(slot, index = null) {
+    if (slot === 'single') return singleLabelEl;
+    if (slot === 'alert') return alertCameraLabelEl;
+    return multiLabelEls[index];
+}
+
+function hideFallbackLabel(slot, index = null) {
+    const labelEl = getFallbackLabelEl(slot, index);
+    if (!labelEl) return;
+
+    labelEl.textContent = '';
+    labelEl.style.display = 'none';
+}
+
+function showFallbackLabel(cameraUrl, slot, index = null) {
+    const labelEl = getFallbackLabelEl(slot, index);
+    if (!labelEl) return;
+
+    labelEl.textContent = getCameraLabel(cameraUrl);
+    labelEl.style.display = 'block';
+}
+
+function getSnapshotUrl(cameraUrl) {
+    const camera = all_cameras.find((cam) => cam.url === cameraUrl);
+    const base = camera ? camera.snapshot : `http://home.lan:20100/image/${cameraUrl.split('/').pop()}`;
+    return withCacheBuster(base);
+}
+
+function probeCameraDirect(cam) {
+    if (cam.url === cam.snapshot) {
+        // Streaming cameras are assumed always online
+        return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+        const img = new Image();
+        let done = false;
+        const finish = (ok) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            img.onload = null;
+            img.onerror = null;
+            img.src = '';
+            resolve(ok);
+        };
+        const timer = setTimeout(() => finish(false), PROBE_TIMEOUT);
+        img.onload = () => finish(true);
+        img.onerror = () => finish(false);
+        img.src = withCacheBuster(cam.snapshot);
+    });
+}
+
+function stopStream(streamState, clearImage = false) {
+    clearTimeout(streamState.pollTimeout);
+    streamState.pollTimeout = null;
+
+    streamState.cameraUrl = null;
+    streamState.lastFrameAt = 0;
+    streamState.startedAt = 0;
+
+    streamState.imgEl.onload = null;
+    streamState.imgEl.onerror = null;
+
+    if (clearImage) {
+        streamState.imgEl.removeAttribute('src');
+        streamState.imgEl.style.display = 'none';
+    }
+
+    hideFallbackLabel(streamState.slot, streamState.index);
+}
+
+function pollSnapshot(streamState, cameraUrl, generation) {
+    if (generation !== streamState.generation) return;
+
+    const img = new Image();
+    const url = getSnapshotUrl(cameraUrl);
+    let settled = false;
+
+    const handleSuccess = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutTimer);
+        if (generation !== streamState.generation) return;
+
+        const health = getCameraHealth(cameraUrl);
+        health.pollFailCount = 0;
+
+        streamState.imgEl.src = url;
+        streamState.imgEl.style.display = 'block';
+        streamState.lastFrameAt = Date.now();
+        cameraHasLoaded.add(cameraUrl);
+        hideFallbackLabel(streamState.slot, streamState.index);
+
+        streamState.pollTimeout = setTimeout(() => {
+            pollSnapshot(streamState, cameraUrl, generation);
+        }, SNAPSHOT_POLL_INTERVAL);
     };
 
-    singleImgEl.src = `${cameraUrl}?rand=${randStr(8)}`;
-    singleImgEl.style.display = 'block';
+    const handleFailure = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutTimer);
+        img.onload = null;
+        img.onerror = null;
+        img.src = '';
+        if (generation !== streamState.generation) return;
 
-    const existingError = singleEl.querySelector('.camera-error');
-    if (existingError) {
-        existingError.remove();
+        const health = getCameraHealth(cameraUrl);
+        health.pollFailCount = (health.pollFailCount || 0) + 1;
+
+        if (health.pollFailCount >= POLL_FAIL_THRESHOLD && !health.offline) {
+            health.offline = true;
+            health.failCount = OFFLINE_THRESHOLD;
+            cameraHasLoaded.delete(cameraUrl);
+            console.log(`Camera ${getCameraLabel(cameraUrl)} offline - no frames after ${health.pollFailCount} poll attempts`);
+            refreshCurrentMode(true);
+            return;
+        }
+
+        if (!cameraHasLoaded.has(cameraUrl)) {
+            showFallbackLabel(cameraUrl, streamState.slot, streamState.index);
+            streamState.imgEl.src = TEST_CARD_SRC;
+        }
+
+        streamState.pollTimeout = setTimeout(() => {
+            pollSnapshot(streamState, cameraUrl, generation);
+        }, SNAPSHOT_POLL_INTERVAL * 3);
+    };
+
+    const timeoutTimer = setTimeout(handleFailure, POLL_TIMEOUT);
+    img.onload = handleSuccess;
+    img.onerror = handleFailure;
+    img.src = url;
+}
+
+function isStreamingCamera(cameraUrl) {
+    const cam = all_cameras.find(c => c.url === cameraUrl);
+    return cam && cam.url === cam.snapshot;
+}
+
+function startStream(streamState, cameraUrl) {
+    stopStream(streamState, false);
+
+    streamState.generation += 1;
+    streamState.cameraUrl = cameraUrl;
+    streamState.startedAt = Date.now();
+    streamState.lastFrameAt = 0;
+
+    if (!cameraHasLoaded.has(cameraUrl)) {
+        streamState.imgEl.src = TEST_CARD_SRC;
+        showFallbackLabel(cameraUrl, streamState.slot, streamState.index);
+    }
+    streamState.imgEl.style.display = 'block';
+
+    if (isStreamingCamera(cameraUrl)) {
+        streamState.imgEl.src = cameraUrl;
+        streamState.lastFrameAt = Date.now();
+        cameraHasLoaded.add(cameraUrl);
+        hideFallbackLabel(streamState.slot, streamState.index);
+    } else {
+        pollSnapshot(streamState, cameraUrl, streamState.generation);
     }
 }
 
-async function drawSingle() {
-    const cams = getActiveCameras();
+function monitorStreamState(streamState) {
+    if (!streamState.cameraUrl) return;
+
+    const now = Date.now();
+    if (streamState.lastFrameAt === 0 && now - streamState.startedAt >= 10000) {
+        showFallbackLabel(streamState.cameraUrl, streamState.slot, streamState.index);
+        streamState.imgEl.src = TEST_CARD_SRC;
+    }
+}
+
+function monitorStreams() {
+    monitorStreamState(singleStreamState);
+    multiStreamStates.forEach(monitorStreamState);
+}
+
+function getVisibleMultiCameras() {
+    return multiStreamStates
+        .map((streamState) => streamState.cameraUrl)
+        .filter((cameraUrl) => cameraUrl);
+}
+
+function getVisibleMultiCameraSet() {
+    return new Set(getVisibleMultiCameras());
+}
+
+function isCameraOnScreen(cameraUrl) {
+    return singleStreamState.cameraUrl === cameraUrl ||
+        multiStreamStates.some((streamState) => streamState.cameraUrl === cameraUrl);
+}
+
+function startStreamIfChanged(streamState, cameraUrl) {
+    if (streamState.cameraUrl === cameraUrl) return false;
+    startStream(streamState, cameraUrl);
+    return true;
+}
+
+function findLeastRecentMultiSlot(protectedUrls = new Set()) {
+    const slots = multiStreamStates.map((streamState, index) => ({ streamState, index }));
+    const empty = slots.find(({ streamState }) => !streamState.cameraUrl);
+    if (empty) return empty.index;
+
+    let candidates = slots.filter(({ streamState }) => !protectedUrls.has(streamState.cameraUrl));
+    if (candidates.length === 0) {
+        candidates = slots;
+    }
+
+    candidates.sort((a, b) => {
+        const aLastMotion = motionActivity[a.streamState.cameraUrl] || 0;
+        const bLastMotion = motionActivity[b.streamState.cameraUrl] || 0;
+        return aLastMotion - bLastMotion;
+    });
+
+    return candidates[0]?.index ?? 0;
+}
+
+function ensureMultiCameraVisible(cameraUrl) {
+    if (!cameraUrl || getCameraHealth(cameraUrl).offline) return false;
+    if (getVisibleMultiCameraSet().has(cameraUrl)) return false;
+
+    const protectedUrls = new Set(getRequiredMotionCameras());
+    protectedUrls.delete(cameraUrl);
+    const index = findLeastRecentMultiSlot(protectedUrls);
+    return startStreamIfChanged(multiStreamStates[index], cameraUrl);
+}
+
+function fillEmptyMultiSlots() {
+    let changed = false;
+
+    multiStreamStates.forEach((streamState) => {
+        if (streamState.cameraUrl) return;
+
+        const visible = getVisibleMultiCameraSet();
+        const cameraUrl = chooseWeightedCamera(visible);
+        if (!cameraUrl) return;
+
+        changed = startStreamIfChanged(streamState, cameraUrl) || changed;
+    });
+
+    return changed;
+}
+
+function rotateOneMultiSlotByWeight() {
+    const visible = getVisibleMultiCameraSet();
+    const cameraUrl = chooseWeightedCamera(visible);
+    if (!cameraUrl) return false;
+
+    const protectedUrls = new Set(getRequiredMotionCameras());
+    const index = findLeastRecentMultiSlot(protectedUrls);
+    return startStreamIfChanged(multiStreamStates[index], cameraUrl);
+}
+
+function drawMulti({ allowWeightedSwap = true } = {}) {
+    const cams = getDisplayCameras();
+    console.log('drawMulti() called - display cameras:', cams);
+
+    if (cams.length < multiStreamStates.length) {
+        multiStreamStates.forEach((streamState) => stopStream(streamState, true));
+        switchMode(0);
+        return;
+    }
+
+    let changed = false;
+    getRequiredMotionCameras().forEach((cameraUrl) => {
+        changed = ensureMultiCameraVisible(cameraUrl) || changed;
+    });
+
+    changed = fillEmptyMultiSlots() || changed;
+
+    if (allowWeightedSwap && !changed) {
+        rotateOneMultiSlotByWeight();
+    }
+
+    console.log('drawMulti() - finished updating img elements');
+}
+
+function setSingleImage(cameraUrl) {
+    startStreamIfChanged(singleStreamState, cameraUrl);
+}
+
+function drawSingle() {
+    const motionCams = getRequiredMotionCameras();
+    const cams = getDisplayCameras();
 
     if (cams.length === 0) {
-        drawSingleRequestId++;
         cam = -1;
-        const existingError = singleEl.querySelector('.camera-error');
-        if (existingError) {
-            existingError.remove();
-        }
-        singleImgEl.removeAttribute('src');
-        singleImgEl.style.display = 'none';
+        stopStream(singleStreamState, true);
+        return;
+    }
+
+    if (motionCams.length > 0) {
+        cam = cams.indexOf(motionCams[0]);
+        setSingleImage(motionCams[0]);
+        return;
+    }
+
+    const weightedCamera = chooseWeightedCamera();
+    if (weightedCamera) {
+        cam = cams.indexOf(weightedCamera);
+        setSingleImage(weightedCamera);
         return;
     }
 
     cam = (cam + 1) % cams.length;
-    const initialCameraUrl = cams[cam];
-    setSingleImage(initialCameraUrl);
-
-    const requestId = ++drawSingleRequestId;
-    const onlineCams = await getOnlineCameras(cams);
-    if (requestId !== drawSingleRequestId) {
-        return;
-    }
-
-    if (onlineCams.length === 0) {
-        const cameraNumber = initialCameraUrl.split('/').pop();
-        const existingError = singleEl.querySelector('.camera-error');
-        if (!existingError) {
-            singleEl.appendChild(createErrorMessage(cameraNumber));
-        }
-        return;
-    }
-
-    if (!onlineCams.includes(initialCameraUrl)) {
-        const fallbackCamera = onlineCams[0];
-        const fallbackIndex = cams.indexOf(fallbackCamera);
-        cam = fallbackIndex >= 0 ? fallbackIndex : 0;
-        setSingleImage(fallbackCamera);
-    }
+    setSingleImage(cams[cam]);
 }
 
 function multiMode() {
+    stopStream(singleStreamState, true);
     drawMulti();
-    intervals.multi = setInterval(drawMulti, 29900);
+    clearInterval(intervals.multi);
     clearInterval(intervals.single);
+    intervals.multi = setInterval(drawMulti, 29900);
 
-    multiEl.style.display = 'initial';
+    multiEl.style.display = 'block';
     singleEl.style.display = 'none';
 }
 
 function singleMode() {
+    multiStreamStates.forEach((streamState) => stopStream(streamState, true));
     drawSingle();
-    intervals.single = setInterval(drawSingle, 29900);
+    clearInterval(intervals.single);
     clearInterval(intervals.multi);
+    intervals.single = setInterval(drawSingle, 29900);
 
-    singleEl.style.display = 'initial';
+    singleEl.style.display = 'block';
     multiEl.style.display = 'none';
 }
 
 function switchMode(newMode) {
-    const activeCameras = getActiveCameras();
+    const activeCameras = getDisplayCameras();
 
     // Force single mode when less than 4 cameras are active
     if (activeCameras.length < 4) {
@@ -269,14 +784,58 @@ function switchMode(newMode) {
     }
 }
 
-function alert(text, color = '#CCC') {
+function shouldShowPorchAlertCamera(msg = {}) {
+    const values = [
+        msg.text,
+        msg.type,
+        msg.name,
+        msg.source,
+        msg.alert,
+        msg.location,
+        msg.event,
+    ];
+    const haystack = values
+        .filter((value) => value !== undefined && value !== null)
+        .join(' ')
+        .toLowerCase();
+
+    return haystack.includes('porch') || haystack.includes('doorbell');
+}
+
+function showAlertCamera() {
+    const cameraUrl = resolveCameraUrlFromStream(PORCH_ALERT_CAMERA_ID);
+    if (!cameraUrl) return;
+
+    alertEl.classList.add('alert-with-camera');
+    if (alertCameraEl) {
+        alertCameraEl.style.display = 'block';
+    }
+    startStream(alertStreamState, cameraUrl);
+}
+
+function hideAlertCamera() {
+    stopStream(alertStreamState, true);
+    alertEl.classList.remove('alert-with-camera');
+    if (alertCameraEl) {
+        alertCameraEl.style.display = 'none';
+    }
+}
+
+function alert(text, color = '#CCC', msg = {}) {
     alertTextEl.textContent = text;
     alertEl.style.backgroundColor = color;
     alertEl.style.opacity = 1;
 
+    if (shouldShowPorchAlertCamera({ ...msg, text })) {
+        showAlertCamera();
+    } else {
+        hideAlertCamera();
+    }
+
     clearTimeout(timeouts.alert);
     timeouts.alert = setTimeout(() => {
         alertEl.style.opacity = 0;
+        hideAlertCamera();
     }, 10000);
 }
 
@@ -298,7 +857,7 @@ function show(url, duration = 30000) {
     clearTimeout(timeouts.show);
     timeouts.show = setTimeout(() => {
         showEl.style.opacity = 0;
-        showImgEl.src = "#";
+        showImgEl.removeAttribute('src');
     }, duration);
 }
 
@@ -313,7 +872,7 @@ function keepAlive() {
 
 async function fetchNews() {
     try {
-        const response = await fetch('/news');
+        const response = await fetch('news');
         if (!response.ok) throw new Error('Failed to fetch news');
         const newsItems = await response.json();
         drawTicker(newsItems);
@@ -378,23 +937,27 @@ function initializeCameraStates() {
     });
 }
 
-function cacheCameraImage(cameraId) {
+function cacheCameraImage(cam) {
     return new Promise((resolve) => {
         const img = new Image();
-        const imageUrl = `http://home.lan:20100/image/${cameraId}?rand=${randStr(8)}`;
+        const imageUrl = withCacheBuster(cam.snapshot);
 
         img.onload = () => {
-            cachedCameraImages[cameraId] = {
+            img.onload = null;
+            img.onerror = null;
+            img.src = '';
+            cachedCameraImages[cam.id] = {
                 url: imageUrl,
                 timestamp: Date.now(),
                 loaded: true
             };
-            console.log(`Cached image for camera ${cameraId}`);
             resolve(true);
         };
 
         img.onerror = () => {
-            console.error(`Failed to cache image for camera ${cameraId}`);
+            img.onload = null;
+            img.onerror = null;
+            img.src = '';
             resolve(false);
         };
 
@@ -404,18 +967,18 @@ function cacheCameraImage(cameraId) {
 
 async function refreshCameraImageCache() {
     console.log('Refreshing camera image cache...');
-    const cachePromises = all_cameras.map(cam => cacheCameraImage(cam.id));
+    const snapshotCameras = all_cameras.filter(cam => cam.url !== cam.snapshot);
+    const cachePromises = snapshotCameras.map(cam => cacheCameraImage(cam));
     await Promise.all(cachePromises);
     console.log('Camera image cache refreshed');
 }
 
-function getCachedImageUrl(cameraId) {
-    const cached = cachedCameraImages[cameraId];
+function getCachedImageUrl(cam) {
+    const cached = cachedCameraImages[cam.id];
     if (cached && cached.loaded) {
         return cached.url;
     }
-    // Fallback to a fresh fetch if not cached
-    return `http://home.lan:20100/image/${cameraId}?rand=${randStr(8)}`;
+    return withCacheBuster(cam.snapshot);
 }
 
 function createCameraButtons() {
@@ -426,8 +989,7 @@ function createCameraButtons() {
         button.className = 'camera-button';
         button.id = `camera-button-${cam.id}`;
 
-        // Use cached image URL
-        const imageUrl = getCachedImageUrl(cam.id);
+        const imageUrl = getCachedImageUrl(cam);
         button.style.backgroundImage = `url(${imageUrl})`;
 
         button.innerHTML = `
@@ -447,6 +1009,10 @@ function toggleCameraState(camId) {
 
     cameraStates[camId].active = !cameraStates[camId].active;
     cameraStates[camId].manuallySet = true;
+    const camUrl = all_cameras.find(c => c.id === camId)?.url;
+    if (camUrl) {
+        cameraHealth[camUrl] = { failCount: 0, offline: false };
+    }
     lastManualSelection = Date.now();
     localStorage.setItem('lastManualSelection', lastManualSelection);
 
@@ -459,48 +1025,45 @@ function toggleCameraState(camId) {
 }
 
 function updateCameraButtonStates(checkAvailability = false) {
-    console.log('updateCameraButtonStates() - checkAvailability:', checkAvailability);
     all_cameras.forEach(cam => {
         const button = document.getElementById(`camera-button-${cam.id}`);
         if (!button) return;
 
-        // Ensure camera state exists
         if (!cameraStates[cam.id]) {
-            cameraStates[cam.id] = {
-                active: false,
-                manuallySet: false,
-            };
+            cameraStates[cam.id] = { active: false, manuallySet: false };
         }
 
-        // Remove all state classes first
         button.classList.remove('active', 'inactive', 'unavailable');
 
-        // Set visual state based on camera state first for immediate feedback
         if (cameraStates[cam.id].active) {
             button.classList.add('active');
         } else {
             button.classList.add('inactive');
         }
+    });
 
-        // Only check camera availability if requested (when opening menu)
-        if (checkAvailability) {
-            console.log('updateCameraButtonStates() - checking availability for camera', cam.id);
-            isCameraOnline(cam.url).then(isOnline => {
-                // Only change to unavailable if the camera is truly offline
-                if (!isOnline) {
+    if (checkAvailability) {
+        Promise.all([fetchCameraStatuses(), fetchDahnersStatuses()]).then(([statuses, dahnersStatuses]) => {
+            all_cameras.forEach(cam => {
+                const button = document.getElementById(`camera-button-${cam.id}`);
+                if (!button) return;
+                const isDahners = String(cam.id).startsWith('d');
+                const source = isDahners ? dahnersStatuses : statuses;
+                if (!source) return;
+                const streamStatus = source[String(cam.id)];
+                if (!streamStatus || !streamStatus.online) {
                     button.classList.remove('active', 'inactive');
                     button.classList.add('unavailable');
                 }
-                // If camera is online, keep the current active/inactive state
             });
-        }
-    });
+        });
+    }
 }
 
 function refreshCurrentMode(resetSingleIndex = false) {
     console.log('refreshCurrentMode() called - resetSingleIndex:', resetSingleIndex, 'mode:', mode);
 
-    const activeCameras = getActiveCameras();
+    const activeCameras = getDisplayCameras();
 
     // Force single mode when less than 4 cameras are active
     if (activeCameras.length < 4) {
@@ -508,25 +1071,17 @@ function refreshCurrentMode(resetSingleIndex = false) {
     }
 
     if (resetSingleIndex) {
-        drawSingleRequestId++;
         if (mode === 0) {
             cam = -1;
         }
-        console.log('refreshCurrentMode() - reset single index, drawSingleRequestId:', drawSingleRequestId, 'cam:', cam);
     }
 
     if (mode === 0) {
         console.log('refreshCurrentMode() - calling drawSingle()');
-        drawSingle();
-        // Reset the interval timer
-        clearInterval(intervals.single);
-        intervals.single = setInterval(drawSingle, 29900);
+        singleMode();
     } else {
         console.log('refreshCurrentMode() - calling drawMulti()');
-        drawMulti();
-        // Reset the interval timer
-        clearInterval(intervals.multi);
-        intervals.multi = setInterval(drawMulti, 29900);
+        multiMode();
     }
 }
 
@@ -534,19 +1089,13 @@ function hasManualCameraSelection() {
     return lastManualSelection !== null;
 }
 
-async function getOnlineCameras(cams) {
-    const onlinePromises = cams.map(async cam => {
-        const isOnline = await isCameraOnline(cam);
-        return isOnline ? cam : null;
-    });
-
-    const results = await Promise.all(onlinePromises);
-    return results.filter(cam => cam !== null);
-}
-
 function getActiveCameras() {
-    console.log('getActiveCameras() - returning:', activated_cameras);
-    return activated_cameras;
+    const healthy = activated_cameras.filter(url => (
+        !isDetectionOnlyCameraUrl(url) &&
+        !getCameraHealth(url).offline
+    ));
+    console.log('getActiveCameras() - returning:', healthy);
+    return healthy;
 }
 
 function updateActivatedCameras() {
@@ -626,6 +1175,23 @@ function listenForEvents() {
     };
 }
 
+// SSE event callbacks — the listener dispatches to window.event_<channel>_cb
+window.event_alert_cb = (msg) => alert(msg.text, msg.color, msg);
+window.event_log_cb = (msg) => log(msg.text, msg.color);
+window.event_motion_cb = (msg) => recordMotionEvent(msg);
+window.event_detection_cb = (msg) => recordDetectionEvent(msg);
+window.event_show_cb = (msg) => {
+    let streamUrl;
+    if (/^https?:\/\//.test(msg.stream)) {
+        streamUrl = msg.stream;
+    } else {
+        const known = all_cameras.find((c) => String(c.id) === String(msg.stream));
+        streamUrl = known ? known.url : `http://home.lan:20100/stream/${msg.stream}`;
+    }
+    show(streamUrl, msg.duration || 30000);
+};
+window.event_reload_cb = () => window.location.reload();
+
 // Setup intervals
 intervals.keepalive = setInterval(keepAlive, 1000);
 intervals.mode = setInterval(switchMode, 300000);
@@ -633,21 +1199,168 @@ intervals.daylight = setInterval(checkDaylight, 300000);
 intervals.news = setInterval(fetchNews, 300000);
 intervals.cameraActivation = setInterval(updateActivatedCameras, 60000);
 intervals.cameraImageCache = setInterval(refreshCameraImageCache, CACHE_REFRESH_INTERVAL);
+intervals.healthCheck = setInterval(checkCameraHealth, HEALTH_CHECK_INTERVAL);
+intervals.streamMonitor = setInterval(monitorStreams, 1000);
+intervals.motionExpiry = setInterval(expireMotionActivity, MOTION_EXPIRY_INTERVAL);
 
 
-// Initialization calls
+async function initialHealthCheck() {
+    const [statuses, dahnersStatuses] = await Promise.all([
+        fetchCameraStatuses(),
+        fetchDahnersStatuses(),
+    ]);
+
+    for (const cam of all_cameras) {
+        if (!activated_cameras.includes(cam.url)) continue;
+
+        const isDahners = String(cam.id).startsWith('d');
+        const streamStatus = isDahners
+            ? (dahnersStatuses ? dahnersStatuses[String(cam.id)] : undefined)
+            : (statuses ? statuses[String(cam.id)] : undefined);
+        let online;
+        if (streamStatus !== undefined) {
+            online = !!(streamStatus && streamStatus.online);
+        } else {
+            online = await probeCameraDirect(cam);
+        }
+
+        if (!online) {
+            const health = getCameraHealth(cam.url);
+            health.failCount = OFFLINE_THRESHOLD;
+            health.offline = true;
+            console.log(`Camera ${cam.id} offline at startup`);
+        }
+    }
+}
+
+// Initialization
 checkDaylight();
 initializeCameraStates();
 updateActivatedCameras();
-switchMode();
 listenForEvents();
 periodicRestart();
 fetchNews();
-refreshCameraImageCache(); // Initial cache load
+refreshCameraImageCache();
+
+initialHealthCheck().then(() => {
+    switchMode();
+});
 
 
 pingEl.onclick = () => showPingMenu();
 pingMenuCloseEl.onclick = () => hidePingMenu();
+
+// Touch interaction — tap cycles cameras, long-press pins a stream full-screen
+
+function getCameraUrlFromTarget(target) {
+    const li = target.closest('#multi ul li');
+    if (li) {
+        const lis = Array.from(multiEl.querySelectorAll('ul li'));
+        const index = lis.indexOf(li);
+        if (index >= 0 && multiStreamStates[index]) {
+            return multiStreamStates[index].cameraUrl;
+        }
+    }
+    if (target.closest('#single')) {
+        return singleStreamState.cameraUrl;
+    }
+    return null;
+}
+
+function pinCamera(cameraUrl) {
+    if (!cameraUrl) return;
+    pinnedCamera = cameraUrl;
+
+    clearInterval(intervals.single);
+    clearInterval(intervals.multi);
+    clearInterval(intervals.mode);
+
+    multiStreamStates.forEach((ss) => stopStream(ss, true));
+    setSingleImage(cameraUrl);
+    singleEl.style.display = 'block';
+    multiEl.style.display = 'none';
+
+    clearTimeout(timeouts.pinned);
+    timeouts.pinned = setTimeout(unpinCamera, PINNED_DURATION);
+}
+
+function unpinCamera() {
+    pinnedCamera = null;
+    clearTimeout(timeouts.pinned);
+    timeouts.pinned = null;
+
+    intervals.mode = setInterval(switchMode, 300000);
+    refreshCurrentMode(true);
+}
+
+function handleTap() {
+    if (pinnedCamera) {
+        const cams = getDisplayCameras();
+        if (cams.length === 0) return;
+        const idx = cams.indexOf(pinnedCamera);
+        const next = (idx + 1) % cams.length;
+        pinnedCamera = cams[next];
+        setSingleImage(pinnedCamera);
+        clearTimeout(timeouts.pinned);
+        timeouts.pinned = setTimeout(unpinCamera, PINNED_DURATION);
+        return;
+    }
+    if (mode === 0) {
+        drawSingle();
+    } else {
+        multiStreamStates.forEach((ss) => stopStream(ss, true));
+        drawMulti();
+    }
+}
+
+function handleLongPress(cameraUrl) {
+    if (pinnedCamera) {
+        unpinCamera();
+    } else {
+        pinCamera(cameraUrl);
+    }
+}
+
+let touchState = { startTime: 0, timer: null, longPressed: false };
+
+function onPointerDown(e) {
+    if (pingMenuEl.classList.contains('visible')) return;
+    if (e.target.closest('#ping')) return;
+
+    touchState.longPressed = false;
+    touchState.startTime = Date.now();
+    const target = e.target;
+
+    touchState.timer = setTimeout(() => {
+        touchState.longPressed = true;
+        const cameraUrl = getCameraUrlFromTarget(target);
+        handleLongPress(cameraUrl);
+    }, LONG_PRESS_THRESHOLD);
+}
+
+function onPointerUp(e) {
+    clearTimeout(touchState.timer);
+    if (touchState.longPressed) return;
+    if (Date.now() - touchState.startTime < 50) return;
+
+    handleTap();
+}
+
+function onPointerCancel() {
+    clearTimeout(touchState.timer);
+    touchState.longPressed = false;
+}
+
+[singleEl, multiEl].forEach((el) => {
+    el.addEventListener('touchstart', onPointerDown, { passive: true });
+    el.addEventListener('touchend', onPointerUp);
+    el.addEventListener('touchcancel', onPointerCancel);
+    el.addEventListener('touchmove', onPointerCancel);
+    el.addEventListener('mousedown', onPointerDown);
+    el.addEventListener('mouseup', onPointerUp);
+    el.addEventListener('mouseleave', onPointerCancel);
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+});
 
 // Export functionalities if needed
 export { alert, log, show, switchMode, keepAlive };

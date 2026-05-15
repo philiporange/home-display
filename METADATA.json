@@ -1,94 +1,84 @@
 {
   "name": "home_display",
-  "short_description": "A web-based home camera display system for viewing multiple camera feeds with real-time alerts and notifications.",
-  "long_description": "Home Display is a Flask-based web application that provides a centralized interface for displaying live camera feeds on a home display device. It supports multiple viewing modes (single camera and grid view), real-time notifications through Server-Sent Events (SSE), and interactive camera management. The system includes time-based camera activation that automatically switches between day and night camera configurations, integrates a news ticker for displaying headlines, and provides CLI tools for sending alerts and logs to the display. It's designed to run on networked home displays and communicate with external scripts to trigger notifications and camera switching.",
+  "short_description": "A web-based home camera display system showing multiple MJPEG feeds with real-time alerts and automatic camera health tracking.",
+  "long_description": "Home Display is a Flask-based web application that displays camera feeds on a home display device. It supports single and multi-camera views (2x2 grid), automatically switching between modes every 5 minutes. The system includes camera health monitoring that probes cameras every 60 seconds and removes offline cameras from rotation. It provides real-time notifications via Server-Sent Events (SSE) for alerts, logs, and show events. The display features time-based camera activation using sunrise/sunset calculations, manual camera control via UI, a scrolling news ticker, and automatic page refresh every 4 hours. Designed to run on a local network and be served via nginx reverse proxy.",
   "keywords": [
     "home-automation",
-    "camera-monitoring",
-    "web-interface",
-    "real-time-notifications",
-    "sse",
+    "camera-display",
+    "web-server",
     "flask",
-    "camera-feeds",
+    "real-time-notifications",
+    "mjpeg",
+    "sse",
     "home-security",
-    "multi-camera-display",
-    "cli-tools",
-    "responsive-design",
-    "news-ticker"
-  ],
-  "primary_language": "python",
-  "languages": [
+    "display-system",
+    "local-network",
     "python",
     "javascript",
-    "html",
-    "css"
+    "health-monitoring",
+    "multi-camera",
+    "news-ticker"
+  ],
+  "primary_language": "Python",
+  "languages": [
+    "Python",
+    "JavaScript",
+    "HTML",
+    "CSS"
   ],
   "frameworks": [
-    "flask",
-    "requests"
+    "Flask",
+    "Server-Sent Events (SSE)",
+    "SunCalc"
   ],
   "modules": [
     {
       "path": "home_display/server.py",
-      "description": "Flask server that handles HTTP routing, Server-Sent Events for real-time communication, message storage and channel management, and serves static files and news headlines."
+      "description": "Flask web server providing HTTP routes for displaying camera feeds, SSE event streaming, news headlines, and static file serving."
+    },
+    {
+      "path": "home_display/__main__.py",
+      "description": "Entry point for running the home_display package as a module with command-line argument parsing for debug and port configuration."
     },
     {
       "path": "home_display/__init__.py",
-      "description": "Package initialization file defining the home_display package and version (0.1.0)."
+      "description": "Package initialization file with version information and module documentation."
     },
     {
       "path": "home_display/cli/alert.py",
-      "description": "CLI tool for sending alert messages with custom colors to the display via HTTP POST."
+      "description": "CLI tool to send alert overlay messages to the display with custom text and color."
     },
     {
       "path": "home_display/cli/send_log.py",
-      "description": "CLI tool for sending log messages with custom colors to the display via HTTP POST."
+      "description": "CLI tool to send log messages to the display with custom text and color."
     },
     {
       "path": "home_display/cli/show.py",
-      "description": "CLI tool for displaying a specific camera stream on the home display."
+      "description": "CLI tool to force display of a specific camera stream by ID."
     },
     {
       "path": "home_display/cli/reload.py",
-      "description": "CLI tool for triggering a reload of the home display interface."
+      "description": "CLI tool to trigger a page reload on the display."
     },
     {
-      "path": "static/js/display.js",
-      "description": "Main JavaScript module managing display modes, camera feed rendering, event streaming, daylight detection, news ticker updates, and UI interactions."
+      "path": "home_display/static/js/display.js",
+      "description": "Main frontend logic handling camera rotation, health checks, mode switching, event listening, UI interactions, and dynamic image updates."
     },
     {
-      "path": "static/js/utils.js",
-      "description": "Utility functions for generating random strings and shuffling arrays."
+      "path": "home_display/static/js/utils.js",
+      "description": "Utility functions for JavaScript operations like shuffling arrays and generating random strings."
     },
     {
-      "path": "static/css/display.css",
-      "description": "Stylesheet defining layouts for alert messages, logs, camera feeds, news ticker, and responsive display styling."
+      "path": "home_display/static/index.html",
+      "description": "Main HTML structure defining the display layout with containers for single/multi-camera views, alerts, logs, and news ticker."
     },
     {
-      "path": "static/index.html",
-      "description": "Main HTML page structure with containers for camera displays, alerts, logs, news ticker, and menu controls."
-    },
-    {
-      "path": "static/external/suncalc.js",
-      "description": "Third-party library for calculating sunrise and sunset times for daylight detection."
+      "path": "home_display/static/css/display.css",
+      "description": "Stylesheet defining the visual appearance of camera views, alerts, logs, news ticker, and responsive layout."
     },
     {
       "path": "run_server.py",
-      "description": "Entry point script with argument parsing for running the Flask server on custom ports and debug modes."
+      "description": "Server entry point script that runs the Flask application."
     }
-  ],
-  "git": {
-    "is_repo": true,
-    "remote_url": "https://github.com/philiporange/home-display.git",
-    "github_name": "philiporange/home-display",
-    "default_branch": "master",
-    "last_commit": "2025-10-20T11:45:16+01:00"
-  },
-  "stats": {
-    "files": 19,
-    "lines_of_code": 1346,
-    "size_bytes": 65302
-  },
-  "generated_at": "2025-12-06T22:07:20.681437",
-  "generator_version": "1.0.0"
+  ]
 }
